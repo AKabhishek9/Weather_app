@@ -85,21 +85,20 @@ export function getSearchHistory() {
  * @param {string} country
  * @param {string} region
  */
-export function recordSearch(cityName, country, region) {
+export function recordSearch(cityName, country, region, lat, lon) {
     const history = getSearchHistory();
-    const key = `${cityName}|${country}`;
-    const existing = history.find(h => `${h.name}|${h.country}` === key);
+    const existing = history.find(h => h.name === cityName && h.country === country && h.region === region);
 
     if (existing) {
         existing.count++;
         existing.lastUsed = Date.now();
-        if (region) existing.region = region;
+        if (lat != null) Object.assign(existing, {lat, lon});
     } else {
         history.push({
             name:     cityName,
             country:  country  || '',
             region:   region   || '',
-            count:    1,
+            lat, lon, count: 1,
             lastUsed: Date.now(),
         });
     }

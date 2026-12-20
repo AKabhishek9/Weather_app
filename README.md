@@ -1,51 +1,32 @@
-# Weather App
+# SkySense
 
-A modern, accessible, and performant weather application built with Vanilla JS, HTML, and a comprehensive CSS Custom Properties design system.
+A responsive weather dashboard built with native JavaScript modules and an Express or Vercel backend.
 
-## Key Features
+## Local demo
 
-- **Robust Architecture**: Modular ES6 structure separating API logic, state management, UI rendering, and utilities.
-- **Performance Optimized**: Implements 350ms input debouncing, in-memory TTL caching (10min for weather, 30min for forecast, 60min for autocomplete), and `AbortController` for stale requests.
-- **Accessibility (a11y) First**: Fully WCAG 2.1 AA compliant. Features semantic HTML5 landmarks, ARIA combobox patterns for search, roving `tabindex` for forecast tabs, programmatic focus management, and visually hidden `.sr-only` utilities.
-- **Security & Reliability**: Vercel serverless proxy integration with rate limiting (30 requests/min per IP) and strict CORS policies.
-- **Design Token System**: Fully tokenized CSS architecture using `:root` custom properties for consistent styling, easy theming, and maintainability.
+Use a current Node.js LTS release and run `npm ci` followed by `npm start`. Open [SkySense](http://127.0.0.1:3000/). The first visit shows New Delhi. Search for a city or select the location button to request device location. Select any forecast hour or day for details. Use the bookmark beside a city to add or remove a saved place.
 
-## Design Token Architecture
+## Weather services
 
-All styling in this project relies on a centralized CSS Custom Property system defined in `style.css`. We do not use hardcoded colors, spacing, or typography values.
+Set `WEATHER_API_KEY` in the local `.env` file or Vercel project settings and restart the server after changes. Keep credentials out of client scripts. Local and deployed API routes share the handlers in `lib/`.
 
-### Categories
+- [WeatherAPI](https://www.weatherapi.com/docs/) is the primary provider. The app requests seven days, air quality, astronomy and alerts. It displays the number of days returned and shows alerts only when supplied.
+- [Open-Meteo](https://open-meteo.com/en/docs) provides live forecasts and search if the key is missing, the service rejects authentication, or the service is unavailable. This route uses [GeoNames](https://www.geonames.org/) and [CAMS air quality](https://open-meteo.com/en/docs/air-quality-api). It does not supply weather alerts or moon data. Check the [provider terms](https://open-meteo.com/en/terms) before commercial deployment.
+- City names or selected coordinates go through the server to the relevant provider. Saved places, recent searches, theme and units stay in the browser. The service worker caches forecasts for offline use. Check the observation timestamp when viewing cached weather.
 
-The tokens are grouped into the following categories:
+## Checks
 
-- **Colors** (`--clr-*`): Includes semantic colors (`--clr-primary`, `--clr-bg-start`), hex values (`--clr-fff176`), and alpha-channel variants (`--clr-black-a60`).
-- **Spacing** (`--space-*`): Used for `margin`, `padding`, `width`, `height`, etc. Includes absolute (`px`, `rem`) and relative (`%`, `vw`, `vh`) values.
-- **Typography** (`--text-*`): Used for font sizes.
-- **Radii** (`--radius-*`): Used for `border-radius`.
-- **Blurs** (`--blur-*`): Used for `backdrop-filter`.
+Run `npm test` and `npm run lint`. The site uses static modules and needs no compilation. Bump the shell cache version in `sw.js` when deploying changed assets.
 
-### Usage Example
+## Design and assets
 
-Instead of hardcoding a value:
-```css
-.card {
-  background-color: rgba(0, 0, 0, 0.35);
-  padding: 20px;
-  border-radius: 14px;
-}
-```
+The [Time and Date hourly forecast](https://www.timeanddate.com/weather/india/mumbai/hourly) informed the grouping of hourly measurements. SkySense uses a custom responsive chart and original SVG icons. The Manrope variable font is bundled with its [license](assets/LICENSE).
 
-Use the corresponding design tokens:
-```css
-.card {
-  background-color: var(--clr-black-a35-1);
-  padding: var(--space-20px);
-  border-radius: var(--space-14px);
-}
-```
+The built-in image generation tool created the [alpine background](assets/alpine.webp). The generated PNG was encoded as WebP for the web.
 
-## Setup & Deployment
+<details>
+<summary>Image prompt</summary>
 
-1. **Install Dependencies**: `npm install`
-2. **Local Development**: Run `npm start` or `node server.js`
-3. **Deployment**: This app is configured for Vercel. Push to main to trigger the deployment. Ensure environment variables (`WEATHER_API_KEY`) are set in your Vercel project settings.
+Create an extra wide 3:1 panoramic illustration, a background asset for a polished weather app. Artwork ONLY, edge to edge. Scene: A luminous summer day in the Alps, with painterly soft white billowing cumulus clouds in a radiant clear sky blue sky, distant layered blue peaks with snow in the crevices, a turquoise blue lake reflecting light with a tiny white sailboat, and on the RIGHT a sweeping sunny lush green hillside with a few charming tiny timber chalets with vermilion roofs, tall dark evergreen pines along the right edge, small wildflowers in foreground. A couple of tiny distant birds. Style: exquisite, richly colored, handcrafted travel poster meets Japanese animated film background, beautifully composed gouache illustration, atmospheric perspective, bold clean shapes with exquisite little brush details, vivid spring greens and blues. Fresh, peaceful, sunny and optimistic. Composition critical: wide banner, scenery concentrated in RIGHT two thirds. Keep left third open, spare very pale light powder blue hazy sky and mist fading to pale lake, soft gentle negative space for overlay, no subjects there. Main peaks, lake, chalets and rolling hillside all visible within the middle 75% of the height. NO text, NO interface, NO typography, NO border, NO logos, no people.
+
+</details>

@@ -5,7 +5,7 @@
  */
 
 import { appCache, WEATHER_TTL, SEARCH_TTL } from './cache.js';
-import { recordSearch, getHistoryMatches }   from './state.js';
+import { getHistoryMatches }   from './state.js';
 
 // ── Offline banner helpers ─────────────────────────────────────────────────
 
@@ -29,59 +29,21 @@ function hideOfflineBanner() {
 }
 
 
-// ── Constants ──────────────────────────────────────────────────────────────
-
-const API_KEY  = ''; // Reserved for direct file-based local testing only.
-const BASE_URL = 'https://api.weatherapi.com/v1';
-
-/**
- * True when served from a real domain (Vercel).
- * False when running from file:// or localhost.
- */
-export const IS_PRODUCTION = (() => {
-    if (location.protocol === 'file:') return false;
-    if (['localhost', '127.0.0.1'].includes(location.hostname)) return true;
-    return true;
-})();
-
-// ── AbortControllers ───────────────────────────────────────────────────────
-
 let weatherAbortController = null;
-let searchAbortController  = null;
+let searchAbortController = null;
 
-// ── URL builder ────────────────────────────────────────────────────────────
-
-/**
- * Build the weather fetch URL for the current environment.
- * Production → Vercel serverless proxy (hides the API key).
- * Local dev  → direct WeatherAPI call.
- * @param {string} query - city name or "lat,lon"
- * @returns {string}
- */
 function buildWeatherUrl(query) {
-    if (IS_PRODUCTION) {
-        return `/api/weather?q=${encodeURIComponent(query)}&days=6&aqi=yes`;
-    }
-    return `${BASE_URL}/forecast.json?key=${API_KEY}&q=${encodeURIComponent(query)}&days=6&aqi=yes&alerts=no`;
+    return `/api/weather?q=${encodeURIComponent(query)}&days=7&aqi=yes`;
 }
 
-/**
- * Build the search/autocomplete URL for the current environment.
- * @param {string} query
- * @returns {string}
- */
 function buildSearchUrl(query) {
-    if (IS_PRODUCTION) {
-        return `/api/search?q=${encodeURIComponent(query)}`;
-    }
-    return `${BASE_URL}/search.json?key=${API_KEY}&q=${encodeURIComponent(query)}`;
+    return `/api/search?q=${encodeURIComponent(query)}`;
 }
-
 // ── fetchWeather ───────────────────────────────────────────────────────────
 
 /**
- * Fetch current weather + 5-day forecast.
- * Aborts in-flight requests, checks cache, records search history.
+ * Fetch current weather + multi-day forecast.
+ * Aborts in-flight requests, checks cache, reports offline status.
  *
  * @param {string}   query - city name or "lat,lon"
  * @param {object}   callbacks
@@ -90,22 +52,16 @@ function buildSearchUrl(query) {
  * @param {Function} callbacks.onError   - called with a human-readable error string
  * @param {Function} callbacks.onFinally - always called after fetch completes
  */
-export async function fetchWeather(query, { onStart, onData, onError, onFinally } = {}) {
-    const isTest = typeof process !== 'undefined' && process.env.NODE_ENV === 'test';
-    if (location.protocol === 'file:' && !API_KEY && !isTest) {
-        onError?.('Local testing: add your API key to src/api.js');
-        return;
-    }
-
+export async function fetchWeather(query, { onStart, onData, onError, onFinally, refresh = false } = {}) {
     // Cancel any in-flight weather request
     if (weatherAbortController) weatherAbortController.abort();
     weatherAbortController = new AbortController();
 
     // Serve from cache if fresh
     const cacheKey = `weather:${query.toLowerCase()}`;
-    const cached   = appCache.get(cacheKey);
+    const cached   = !refresh && appCache.get(cacheKey);
     if (cached) {
-        onData?.(cached);
+        hideOfflineBanner(); onData?.(cached); onFinally?.();
         return;
     }
 
@@ -127,19 +83,12 @@ export async function fetchWeather(query, { onStart, onData, onError, onFinally 
             if (res.status === 400 || res.status === 404) {
                 throw new Error('City not found. Try a different name.');
             }
-            throw new Error(body?.error?.message || 'City not found. Try a different name.');
+            throw new Error(body?.error?.message || body?.error || 'Weather service unavailable. Try again.');
         }
 
         const data = await res.json();
 
-        // Populate in-memory cache
-        appCache.set(cacheKey, data, WEATHER_TTL);
-
-        // Persist search history
-        if (data.location) {
-            recordSearch(data.location.name, data.location.country, data.location.region);
-        }
-
+        if (!fromCache) appCache.set(cacheKey, data, WEATHER_TTL);
         // Show/hide offline banner based on SW header
         if (fromCache) {
             showOfflineBanner(timestamp);
@@ -152,9 +101,9 @@ export async function fetchWeather(query, { onStart, onData, onError, onFinally 
         if (err.name === 'AbortError') return; // Cancelled — silent
 
         const msg = err.message === 'Failed to fetch' && navigator.onLine === false
-            ? "You're offline. Showing cached data."
+            ? "You're offline. No cached forecast for this location."
             : err.message === 'Failed to fetch'
-                ? 'City not found. Try a different name.'
+                ? 'Unable to reach the weather service.'
             : err.message;
 
         onError?.(msg);
@@ -234,7 +183,7 @@ function _mergeResults(historyMatches, apiResults) {
 
     // History items first (tagged so UI can render clock icon + badge)
     historyMatches.forEach(h => {
-        const key = `${h.name}|${h.country}`;
+        const key = `${h.name}|${h.region}|${h.country}`;
         if (!seen.has(key)) {
             seen.add(key);
             merged.push({ ...h, _fromHistory: true });
@@ -243,7 +192,7 @@ function _mergeResults(historyMatches, apiResults) {
 
     // API results (de-duplicated)
     apiResults.forEach(city => {
-        const key = `${city.name}|${city.country}`;
+        const key = `${city.name}|${city.region}|${city.country}`;
         if (!seen.has(key)) {
             seen.add(key);
             merged.push(city);

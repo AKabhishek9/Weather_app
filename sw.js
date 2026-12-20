@@ -11,8 +11,8 @@
  *         "Last updated: <time>".
  */
 
-const SHELL_CACHE  = 'skysense-shell-v3';
-const API_CACHE    = 'skysense-api-v3';
+const SHELL_CACHE  = 'skysense-shell-v5';
+const API_CACHE    = 'skysense-api-v4';
 
 // ── App-shell assets to pre-cache on install ──────────────────────────────
 const SHELL_ASSETS = [
@@ -21,6 +21,10 @@ const SHELL_ASSETS = [
     '/style.css',
     '/script.js',
     '/manifest.json',
+    '/assets/alpine.webp',
+    '/assets/manrope.woff2',
+    '/icon.svg',
+    '/src/icons.js',
     '/src/animations.js',
     '/src/api.js',
     '/src/cache.js',
@@ -38,7 +42,7 @@ self.addEventListener('install', (event) => {
                 SHELL_ASSETS.map((url) =>
                     fetch(url)
                         .then((res) => {
-                            if (res.ok) cache.put(url, res);
+                            if (res.ok) return cache.put(url, res);
                         })
                         .catch(() => {})
                 )
@@ -54,7 +58,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((keys) =>
             Promise.all(
                 keys
-                    .filter((k) => k !== SHELL_CACHE && k !== API_CACHE)
+                    .filter((k) => k.startsWith('skysense-') && k !== SHELL_CACHE && k !== API_CACHE)
                     .map((k) => caches.delete(k))
             )
         )
@@ -69,7 +73,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(request.url);
 
     // Only handle same-origin and /api/* requests
-    if (url.origin !== self.location.origin) return;
+    if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
     if (url.pathname.startsWith('/api/')) {
         // Network-first for API calls
@@ -83,7 +87,8 @@ self.addEventListener('fetch', (event) => {
 // ── Cache-first: app shell ────────────────────────────────────────────────
 async function cacheFirstShell(request) {
     const cached = await caches.match(request, { cacheName: SHELL_CACHE });
-    if (cached) return cached;
+    const dev = ['localhost','127.0.0.1'].includes(self.location.hostname);
+    if (cached && !dev) return cached;
     try {
         const networkResponse = await fetch(request);
         if (networkResponse.ok) {
@@ -93,7 +98,7 @@ async function cacheFirstShell(request) {
         return networkResponse;
     } catch {
         // If both cache and network fail, nothing we can do for shell assets
-        return new Response('Offline', { status: 503 });
+        return cached || new Response('Offline', { status: 503 });
     }
 }
 
@@ -117,6 +122,7 @@ async function networkFirstAPI(request) {
             cache.put(request, stamped.clone());
             return stamped;
         }
+        if (networkResponse.status < 500) return networkResponse;
         throw new Error('Network response not ok');
     } catch {
         // Network failed — try the cache

@@ -1,335 +1,245 @@
-/**
- * script.js — Entry point (ES Module)
- *
- * Responsibilities:
- *  1. Wire up all DOM event listeners
- *  2. Coordinate API calls → UI renders
- *  3. Handle unit-toggle logic (reads state, triggers re-render)
- *  4. Boot the app on DOMContentLoaded
- *
- * All business logic lives in src/*.js modules.
- */
+import { fetchWeather, fetchSuggestions }
+from './src/api.js';
+import { debounce }
+from './src/utils.js';
 
-import { currentUnit, setCurrentUnit, lastWeatherData, getSearchHistory, recordSearch, clearSearchHistory } from './src/state.js';
+import { currentUnit, setCurrentUnit, lastWeatherData, setLastWeatherData,
+    getSearchHistory, recordSearch, clearSearchHistory } from './src/state.js';
+import { renderCurrentWeather, renderForecast, renderHourly, upcoming, showDetails, placeName, updateClock } from './src/ui.js';
+import { icon, initIcons } from './src/icons.js';
 
-import { fetchWeather, fetchSuggestions }                         from './src/api.js';
-import { debounce }                                               from './src/utils.js';
-import {
-    renderCurrentWeather,
-    renderForecast,
-    renderHourly,
-    renderSuggestions,
-    highlightSuggestion,
-    showLoading,
-    showToast,
-    hideToast,
-    hdTabHourly,
-    hdTabDaily,
-    hdPanelHourly,
-    hdPanelDaily,
-    suggestionsDropdown,
-    activeSuggestionIdx,
-    setActiveSuggestionIdx,
-    focusWeatherSection,
-} from './src/ui.js';
+const $ = id => document.getElementById(id);
+const input = $('city-input');
+const dialog = document.querySelector('dialog');
+let active = -1;
+let offset = 0;
+let metric = 'temp_c';
+let hours = [];
+let city;
+let generation = 0;
+let toastTimer;
+let saved = JSON.parse(localStorage.getItem('skysense_places') || '[]');
+const first = JSON.parse(localStorage.getItem('skysense_last') || 'null') || { name: 'New Delhi' };
 
-// ── DOM refs (entry-point-only) ────────────────────────────────────────────
+initIcons();
 
-const weatherSection     = document.getElementById('weather-section');
-const hourlyDailySection = document.getElementById('hourly-daily-section');
-const cityInput          = document.getElementById('city-input');
-const searchBtn          = document.getElementById('search-btn');
-const locationBtn        = document.getElementById('location-btn');
-const hamburgerBtn       = document.getElementById('hamburger-btn');
-const mainNav            = document.getElementById('main-nav');
-const emptyState         = document.getElementById('empty-state');
-
-// ── Unit toggle ────────────────────────────────────────────────────────────
-
-function setUnit(unit) {
-    setCurrentUnit(unit);
-
-    // Sync button aria / active class
-    document.querySelectorAll('.unit-toggle__btn').forEach(btn => {
-        const isActive = btn.dataset.unit === unit;
-        btn.classList.toggle('unit-toggle__btn--active', isActive);
-        btn.setAttribute('aria-pressed', String(isActive));
-        if (isActive) {
-            btn.classList.add('unit-toggle__btn--bump');
-            setTimeout(() => btn.classList.remove('unit-toggle__btn--bump'), 220);
-        }
-    });
-
-    // Re-render current data with the new unit
-    if (lastWeatherData) {
-        renderCurrentWeather(lastWeatherData);
-        renderForecast(lastWeatherData.forecast.forecastday);
-        renderHourly(lastWeatherData.forecast.forecastday, lastWeatherData.location.localtime);
-    }
+function toast(message) {
+    clearTimeout(toastTimer);
+    $('toast').hidden = false;
+    $('toast').textContent = message;
+    toastTimer = setTimeout(() => $('toast').hidden = true, 3500);
 }
 
-// ── Search helpers ─────────────────────────────────────────────────────────
+function queryFor(place) {
+    if (place.query) return place.query;
+    if (place.lat != null && place.lon != null) return place.lat + ',' + place.lon;
+    return placeName(place);
+}
 
-function doWeatherFetch(query) {
-    if (emptyState) emptyState.hidden = true;
-    weatherSection.hidden = false;
-    hourlyDailySection.hidden = false;
-    hideToast();
+function drawHours() {
+    if (!hours.length) return;
+    const count = Math.max(4, Math.min(8, Math.floor($('hourly').clientWidth / 76)));
+    offset = Math.max(0, Math.min(offset, hours.length - count));
+    renderHourly(hours, offset, count, metric);
+}
 
+function render() {
+    document.querySelectorAll('[data-unit]').forEach(b => b.setAttribute('aria-pressed', b.dataset.unit === currentUnit));
+    if (!lastWeatherData) return;
+    renderCurrentWeather(lastWeatherData);
+    renderForecast(lastWeatherData.forecast.forecastday);
+    drawHours();
+    const chosen = saved.some(p => placeName(p) === placeName(city) && p.region === city.region);
+    $('favorite').setAttribute('aria-pressed', chosen);
+    $('favorite').title = chosen ? 'Remove from saved places' : 'Save this place';
+    $('favorite').setAttribute('aria-label', $('favorite').title);
+}
+
+function load(place, { refresh = false, initial = false, locate = false } = {}) {
+    closeSearch();
+    closeSaved();
+    const request = ++generation;
+    const query = queryFor(place);
+    $('toast').hidden = true;
+    $('retry').hidden = true;
+    $('status').firstElementChild.textContent = 'Loading forecast…';
+    $('dashboard').setAttribute('aria-busy','true');
     fetchWeather(query, {
-        onStart:   () => showLoading(true),
-        onData:    (data) => {
-            renderCurrentWeather(data);
-            renderForecast(data.forecast.forecastday);
-            renderHourly(data.forecast.forecastday, data.location.localtime);
-
-            // Record in history (Task 10)
-            const { name, country, region } = data.location;
-            recordSearch(name, country, region);
-
-            // Move focus to results so keyboard/SR users don't have to re-navigate
-            focusWeatherSection();
+        refresh,
+        onData(data) {
+            if (request !== generation) return;
+            const location = { ...data.location };
+            if (location.name === 'Current location' && place.country) {
+                Object.assign(location, { name:place.name, region:place.region, country:place.country });
+            }
+            city = { name: location.name, country:location.country, region:location.region, lat:location.lat, lon:location.lon, query };
+            if (!locate && !refresh && !initial && city.name !== 'Current location') {
+                recordSearch(city.name, city.country, city.region, city.lat, city.lon);
+                localStorage.setItem('skysense_last', JSON.stringify(city));
+            }
+            setLastWeatherData({ ...data, location });
+            offset = 0;
+            hours = upcoming(lastWeatherData);
+            $('status').hidden = true;
+            $('dashboard').hidden = false;
+            input.value = '';
+            render();
+            if (!initial && !refresh) $('weather').focus({preventScroll:true});
+            if (refresh && $('offline-banner').hidden) toast('Forecast updated');
         },
-
-        onError:   (msg) => {
-            showToast(msg, 'error');
-            if (!lastWeatherData && emptyState) emptyState.hidden = false;
-        },
-        onFinally: ()    => showLoading(false),
-    });
-}
-
-function doSuggestionFetch(query) {
-    const input = document.getElementById('city-input');
-    suggestionsDropdown.innerHTML = '<div class="suggestion-loading" role="status" aria-live="polite">Searching…</div>';
-    suggestionsDropdown.hidden = false;
-    if (input) input.setAttribute('aria-expanded', 'true');
-
-    fetchSuggestions(query, {
-        onResults: (cities) => renderSuggestions(cities, (cityName) => doWeatherFetch(cityName)),
-        onError:   (msg)    => {
-            if (msg === 'API quota reached. Try again later.') {
-                showToast(msg, 'error');
-                suggestionsDropdown.hidden = true;
-            } else {
-                suggestionsDropdown.innerHTML = '<div class="suggestion-empty" role="status">No cities found</div>';
+        onError(message) {
+            if (lastWeatherData) toast(message);
+            else {
+                $('status').firstElementChild.textContent = message;
+                $('retry').hidden = false;
+                $('retry').onclick = () => load(place, { initial, locate });
             }
         },
-    });
-}
-
-function showHistory() {
-    const history = getSearchHistory().map(h => ({ ...h, _fromHistory: true }));
-    if (history.length > 0) {
-        renderSuggestions(
-            history,
-            (cityName) => doWeatherFetch(cityName),
-            () => {
-                clearSearchHistory();
-                suggestionsDropdown.hidden = true;
-                cityInput.setAttribute('aria-expanded', 'false');
-            }
-        );
-    } else {
-        suggestionsDropdown.hidden = true;
-        cityInput.setAttribute('aria-expanded', 'false');
-    }
-}
-
-
-// ── Event listeners ────────────────────────────────────────────────────────
-
-// Search button
-searchBtn.addEventListener('click', () => {
-    const city = cityInput.value.trim();
-    if (city) doWeatherFetch(city);
-});
-
-// Geolocation button
-locationBtn.addEventListener('click', () => {
-    if (!navigator.geolocation) {
-        showToast('Geolocation is not supported by your browser.', 'error');
-        return;
-    }
-    showToast('Detecting your location…', 'info');
-    navigator.geolocation.getCurrentPosition(
-        ({ coords }) => doWeatherFetch(`${coords.latitude},${coords.longitude}`),
-        ()           => showToast('Location access denied. Search manually.', 'info'),
-    );
-});
-
-// Unit toggle buttons
-document.querySelectorAll('.unit-toggle__btn').forEach(btn => {
-    if (btn.dataset.unit) {
-        btn.addEventListener('click', () => setUnit(btn.dataset.unit));
-    }
-});
-
-// Autocomplete: debounced input — 350 ms idle before firing the API call
-const debouncedSuggestionFetch = debounce(doSuggestionFetch, 350);
-
-cityInput.addEventListener('input', (e) => {
-    const val = e.target.value.trim();
-    setActiveSuggestionIdx(-1);
-
-    if (val.length < 1) {
-        debouncedSuggestionFetch.cancel(); // abort any pending call immediately
-        showHistory();
-        return;
-    }
-
-
-    debouncedSuggestionFetch(val);
-});
-
-// Show history on focus if empty
-cityInput.addEventListener('focus', () => {
-    if (cityInput.value.trim().length === 0) {
-        showHistory();
-    }
-});
-
-
-// Autocomplete: keyboard navigation
-cityInput.addEventListener('keydown', (e) => {
-    const items = suggestionsDropdown.querySelectorAll('.suggestion-item');
-
-    if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setActiveSuggestionIdx(Math.min(activeSuggestionIdx + 1, items.length - 1));
-        highlightSuggestion(items);
-    } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setActiveSuggestionIdx(Math.max(activeSuggestionIdx - 1, 0));
-        highlightSuggestion(items);
-    } else if (e.key === 'Enter') {
-        if (activeSuggestionIdx >= 0 && items[activeSuggestionIdx]) {
-            items[activeSuggestionIdx].click();
-        } else {
-            const city = cityInput.value.trim();
-            if (city) {
-                suggestionsDropdown.hidden = true;
-                cityInput.setAttribute('aria-expanded', 'false');
-                cityInput.removeAttribute('aria-activedescendant');
-                setActiveSuggestionIdx(-1);
-                doWeatherFetch(city);
-            }
-        }
-    } else if (e.key === 'Escape') {
-        debouncedSuggestionFetch.cancel(); // don't fire a search after Escape
-        suggestionsDropdown.hidden = true;
-        cityInput.setAttribute('aria-expanded', 'false');
-        cityInput.removeAttribute('aria-activedescendant');
-        setActiveSuggestionIdx(-1);
-    }
-});
-
-// Close dropdown on outside click
-document.addEventListener('click', (e) => {
-    if (!cityInput.contains(e.target) && !suggestionsDropdown.contains(e.target)) {
-        suggestionsDropdown.hidden = true;
-        cityInput.setAttribute('aria-expanded', 'false');
-        cityInput.removeAttribute('aria-activedescendant');
-        setActiveSuggestionIdx(-1);
-    }
-});
-
-// Mobile hamburger menu logic
-if (hamburgerBtn && mainNav) {
-    const closeMenu = () => {
-        hamburgerBtn.setAttribute('aria-expanded', 'false');
-        mainNav.classList.remove('open');
-    };
-
-    hamburgerBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const isExpanded = hamburgerBtn.getAttribute('aria-expanded') === 'true';
-        hamburgerBtn.setAttribute('aria-expanded', !isExpanded);
-        mainNav.classList.toggle('open');
-    });
-
-    document.addEventListener('click', (e) => {
-        if (!mainNav.contains(e.target) && !hamburgerBtn.contains(e.target)) {
-            closeMenu();
+        onFinally() {
+            if (request === generation) $('dashboard').setAttribute('aria-busy','false');
         }
     });
-
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            closeMenu();
-        }
-    });
-
-    mainNav.querySelectorAll('a').forEach(link => {
-        link.addEventListener('click', closeMenu);
-    });
 }
 
-// Hourly / Daily tab switching — roving tabindex + aria-selected
-function activateTab(tabToActivate, tabToDeactivate, panelToShow, panelToHide) {
-    if (tabToActivate.classList.contains('hd-tab--active')) return;
-
-    tabToActivate.classList.add('hd-tab--active');
-    tabToActivate.setAttribute('aria-selected', 'true');
-    tabToActivate.removeAttribute('tabindex');
-
-    tabToDeactivate.classList.remove('hd-tab--active');
-    tabToDeactivate.setAttribute('aria-selected', 'false');
-    tabToDeactivate.setAttribute('tabindex', '-1');
-
-    panelToHide.classList.add('hd-panel--exiting');
-
-    setTimeout(() => {
-        panelToHide.hidden = true;
-        panelToHide.classList.add('hd-panel--hidden');
-        panelToHide.classList.remove('hd-panel--exiting');
-
-        panelToShow.hidden = false;
-        panelToShow.classList.remove('hd-panel--hidden');
-        panelToShow.classList.add('hd-panel--entering');
-
-        setTimeout(() => {
-            panelToShow.classList.remove('hd-panel--entering');
-        }, 220);
-    }, 180);
+function setTheme(dark) {
+    document.documentElement.classList.toggle('dark',dark);
+    $('theme').innerHTML = icon(dark ? 'sun' : 'moon');
+    $('theme').title = dark ? 'Light mode' : 'Dark mode';
+    $('theme').setAttribute('aria-label', $('theme').title);
+    localStorage.setItem('skysense_theme', dark ? 'dark' : 'light');
 }
-
-hdTabHourly.addEventListener('click', () => activateTab(hdTabHourly, hdTabDaily, hdPanelHourly, hdPanelDaily));
-hdTabDaily.addEventListener('click',  () => activateTab(hdTabDaily, hdTabHourly, hdPanelDaily, hdPanelHourly));
-
-// Arrow-key navigation inside the tablist (ARIA keyboard pattern)
-hdTabHourly.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowRight') { hdTabDaily.focus(); }
+$('theme').onclick = () => setTheme(!document.documentElement.classList.contains('dark'));
+document.querySelectorAll('[data-unit]').forEach(b => b.onclick = () => {
+    setCurrentUnit(b.dataset.unit);
+    render();
 });
-hdTabDaily.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft') { hdTabHourly.focus(); }
+document.querySelectorAll('[data-metric]').forEach(b => b.onclick = () => {
+    metric = b.dataset.metric;
+    document.querySelectorAll('[data-metric]').forEach(el => el.setAttribute('aria-pressed', el === b));
+    drawHours();
 });
+$('prev').onclick = () => { offset -= $('hourly').children.length - 1; drawHours(); };
+$('next').onclick = () => { offset += $('hourly').children.length - 1; drawHours(); };
+$('hourly').onclick = e => {
+    const button = e.target.closest('[data-hour]');
+    if (button) showDetails(hours[button.dataset.hour]);
+};
+$('days').onclick = e => {
+    const button = e.target.closest('[data-day]');
+    if (button) showDetails(lastWeatherData.forecast.forecastday[button.dataset.day]);
+};
+$('close').onclick = () => dialog.close();
+dialog.onclick = e => { if (e.target === dialog) dialog.close(); };
+$('refresh').onclick = () => load(city, {refresh:true});
+window.addEventListener('resize', debounce(drawHours, 120));
 
-// ── Boot ───────────────────────────────────────────────────────────────────
+function cityButton(place) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.innerHTML = icon(place._fromHistory ? 'clock' : 'pin');
+    const label = document.createElement('span');
+    label.textContent = [...new Set([place.name, place.region, place.country].filter(Boolean))].join(', ');
+    button.append(label);
+    button.onclick = () => load(place);
+    return button;
+}
+function closeSaved() {
+    $('places').hidden = true;
+    $('saved').setAttribute('aria-expanded',false);
+}
+$('favorite').onclick = () => {
+    const remove = $('favorite').getAttribute('aria-pressed') === 'true';
+    if (remove) saved = saved.filter(p => placeName(p) !== placeName(city) || p.region !== city.region);
+    else saved.unshift(city);
+    localStorage.setItem('skysense_places',JSON.stringify(saved));
+    render();
+    toast(remove ? 'Removed from saved places' : 'Place saved');
+};
+$('saved').onclick = () => {
+    if (!$('places').hidden) return closeSaved();
+    $('places').replaceChildren(...saved.map(cityButton));
+    if (!saved.length) $('places').innerHTML = '<p>Use the bookmark beside a city name to save it here.</p>';
+    $('places').hidden = false;
+    $('saved').setAttribute('aria-expanded',true);
+};
 
-window.addEventListener('DOMContentLoaded', () => {
-    // Apply persisted unit preference to toggle buttons without triggering a re-render
-    document.querySelectorAll('.unit-toggle__btn').forEach(btn => {
-        if (!btn.dataset.unit) return;
-        const isActive = btn.dataset.unit === currentUnit;
-        btn.classList.toggle('unit-toggle__btn--active', isActive);
-        btn.setAttribute('aria-pressed', String(isActive));
-    });
+function closeSearch() {
+    suggest.cancel();
+    $('suggestions').hidden = true;
+    input.setAttribute('aria-expanded',false);
+    input.removeAttribute('aria-activedescendant');
+    active = -1;
+}
+function showMatches(places, history = false) {
+    if (document.activeElement !== input) return;
+    if (history && !places.length) return closeSearch();
+    $('matches').replaceChildren(...places.slice(0,8).map((p,i) => {
+        const button = cityButton(p);
+        button.setAttribute('role','option');
+        button.id = 'match-' + i;
+        button.tabIndex = -1;
+        return button;
+    }));
+    if (!places.length) $('matches').innerHTML = '<p>No matching cities</p>';
+    $('clear').hidden = !history;
+    $('suggestions').hidden = false;
+    input.setAttribute('aria-expanded',true);
+}
+const suggest = debounce(value => fetchSuggestions(value, {
+    onResults(places) { if (value === input.value.trim()) showMatches(places); },
+    onError() { if (value === input.value.trim()) showMatches([]); }
+}), 300);
 
-    // Auto-fetch weather for user's current location on page load
-    if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-            ({ coords }) => {
-                if (emptyState) emptyState.hidden = true;
-                doWeatherFetch(`${coords.latitude},${coords.longitude}`);
-            },
-            () => {
-                // Location denied — show empty state so user can search manually
-                if (emptyState) emptyState.hidden = false;
-            },
-            { timeout: 8000 }
-        );
-    } else {
-        if (emptyState) emptyState.hidden = false;
-    }
+function search() {
+    closeSearch();
+    const value = input.value.trim();
+    if (!value) showMatches(getSearchHistory().map(h => ({ ...h, _fromHistory:true })),true);
+    else suggest(value);
+}
+input.oninput = input.onfocus = search;
+input.onkeydown = e => {
+    const options = [...$('matches').querySelectorAll('button')];
+    if ($('suggestions').hidden || !options.length || !['ArrowUp','ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    active = (active + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options.forEach((b,i) => b.setAttribute('aria-selected',i === active));
+    input.setAttribute('aria-activedescendant', options[active].id);
+    options[active].scrollIntoView({ block:'nearest' });
+};
+$('search').onsubmit = e => {
+    e.preventDefault();
+    if (active >= 0) $('match-' + active).click();
+    else if (input.value.trim()) load({ name:input.value.trim() });
+    else input.focus();
+};
+$('clear').onclick = () => {
+    clearSearchHistory();
+    localStorage.removeItem('skysense_last');
+    closeSearch();
+    input.focus();
+};
+$('location').onclick = () => {
+    closeSearch();
+    if (!navigator.geolocation) return toast('Location is unavailable. Search for a city.');
+    toast('Finding your location…');
+    const current = generation;
+    navigator.geolocation.getCurrentPosition(({coords}) => {
+        if (current === generation) load({lat:coords.latitude.toFixed(3), lon:coords.longitude.toFixed(3)}, {locate:true});
+    }, () => toast('Location unavailable. Search for a city instead.'), {timeout:9000});
+};
+function dismiss(e) {
+    if (!e.target.closest('#search')) closeSearch();
+    if (!e.target.closest('.saved')) closeSaved();
+}
+document.addEventListener('pointerdown', dismiss);
+document.addEventListener('focusin', dismiss);
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeSearch(); closeSaved(); input.blur(); }
 });
+setTheme(localStorage.getItem('skysense_theme') === 'dark');
+render();
+load(first, {initial:true});
+setInterval(() => {
+    if (lastWeatherData) updateClock(lastWeatherData.location);
+}, 30000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(console.warn);
